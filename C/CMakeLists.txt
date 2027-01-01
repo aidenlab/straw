@@ -1,4 +1,3 @@
-include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 add_library(straw_c_api SHARED src/straw_c.cpp)
