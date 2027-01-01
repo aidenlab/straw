@@ -7,7 +7,11 @@
 *.o
 *.so
 *.dylib
-straw
+# Anchored: an unanchored "straw" also matches the C API's public header
+# directory C/include/straw/, which excluded straw.h from the repository and
+# left a clean checkout unable to build the C API.
+/straw
+/C++/straw
 
 # Packages #
 ############
@@ -53,3 +57,21 @@ env
 hic_straw.egg-info
 
 .Rproj.user
+/C++/build
+/run
+/tools
+/C++/build-v10
+*.hic
+*.pyc
+/benchmarks
+# Keep the reproducible loop-latency suite in version control, but never its
+# generated plans, timing tables, or plots.
+!/benchmarks/
+/benchmarks/*
+!/benchmarks/loop_latency/
+!/benchmarks/loop_latency/**
+/benchmarks/loop_latency/output/
+/benchmarks/loop_latency/__pycache__/
+/C++/build-loop-latency/
+/.venv-loop-latency/
+/benchmarks/loop_latency/.DS_Store

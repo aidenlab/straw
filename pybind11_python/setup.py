@@ -3,8 +3,29 @@ from setuptools.command.build_ext import build_ext
 import sys
 import setuptools
 import os
+import glob
 
-__version__ = '1.3.1'
+__version__ = '1.4.0'
+
+
+def existing_paths(*paths):
+    """Return only dependency paths that exist on the current platform."""
+    return [path for path in paths if path and os.path.isdir(path)]
+
+
+zstd_prefix = os.environ.get('ZSTD_PREFIX', '')
+zstd_include_dirs = existing_paths(
+    os.environ.get('STRAW_ZSTD_INCLUDE', ''),
+    os.path.join(zstd_prefix, 'include') if zstd_prefix else '',
+    '/opt/homebrew/opt/zstd/include',
+    '/usr/local/include',
+)
+zstd_library_dirs = existing_paths(
+    os.environ.get('STRAW_ZSTD_LIB', ''),
+    os.path.join(zstd_prefix, 'lib') if zstd_prefix else '',
+    '/opt/homebrew/opt/zstd/lib',
+    '/usr/local/lib',
+)
 
 
 def read(fname):
@@ -29,12 +50,17 @@ class GetPybindInclude(object):
 ext_modules = [
     Extension(
         'hicstraw',
-        ['src/straw.cpp'],
+        ['src/straw.cpp', 'src/straw_v10.cpp', 'src/norm_vectors.cpp'],
+        # These translation units include the shared core directly. Rebuild
+        # when an included core source/header changes, not just the wrappers.
+        depends=sorted(glob.glob('../C++/*.h')) +
+                ['../C++/straw.cpp', '../C++/straw_v10.cpp', '../C++/norm_vectors.cpp'],
         include_dirs=[
             # Path to pybind11 headers
             GetPybindInclude(),
             GetPybindInclude(user=True)
-        ],
+        ] + zstd_include_dirs,
+        library_dirs=zstd_library_dirs,
         language='c++'
     ),
 ]
@@ -78,7 +104,7 @@ class BuildExt(build_ext):
     }
     l_opts = {
         'msvc': [],
-        'unix': ['-lcurl', '-lz'],
+        'unix': ['-lcurl', '-lz', '-lzstd', '-pthread'],
     }
 
     if sys.platform == 'darwin':

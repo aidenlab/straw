@@ -16,7 +16,7 @@ struct HicSliceHeader {
     std::map<std::string, int16_t> chromosomeKeys;
 };
 
-// Record structure for compressed storage
+// Record structure for storage
 struct CompressedContactRecord {
     int16_t chr1Key;
     int32_t binX;
@@ -25,11 +25,27 @@ struct CompressedContactRecord {
     float value;
 };
 
+// Filter type for contact records
+enum class ContactFilter {
+    ALL,           // Default: save all records
+    INTRA_SHORT,   // Only intra-chromosomal records within 5Mb
+    INTRA_LONG,    // Only intra-chromosomal records beyond 5Mb
+    INTER,         // Only inter-chromosomal records
+    INTRA          // All intra-chromosomal records
+};
+
 void dumpGenomeWideDataAtResolution(const std::string& matrixType, 
                                   const std::string& norm, 
                                   const std::string& filePath, 
                                   const std::string& unit, 
                                   int32_t resolution, 
-                                  const std::string& outputPath);
+                                  const std::string& outputPath,
+                                  bool compressed = true,
+                                  ContactFilter filter = ContactFilter::ALL);
+
+// V10 implementation lives in straw_v10.cpp.
+void dumpV10(const std::string& matrixType, const std::string& norm,
+             const std::string& filePath, const std::string& unit, int32_t resolution,
+             const std::string& outputPath, bool compressed, ContactFilter filter);
 
 #endif 
