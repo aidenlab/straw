@@ -26,7 +26,11 @@
 #include <algorithm>  // for transform
 #include <cctype>    // for tolower
 #include "straw.h"
+#include "straw_v10.h"
 #include "hic_slice.h"
+#include "subsample.h"
+#include "hbs.h"
+#include "compare.h"
 using namespace std;
 
 // Helper function to check argument strings
@@ -38,11 +42,15 @@ bool containsIgnoreCase(const string& str, const string& substr) {
     return strLower.find(substrLower) != string::npos;
 }
 
-int main(int argc, char *argv[])
+static int run(int argc, char *argv[])
 {
+    if (argc > 1 && string(argv[1]) == "subsample") return subsampleMain(argc, argv);
+    if (argc > 1 && string(argv[1]) == "compare") return compareMain(argc, argv);
+    if (argc > 1 && string(argv[1]) == "dump-norms") return dumpNormsMain(argc, argv);
     // Check if this is a dump command
     if (argc > 1 && string(argv[1]) == "dump") {
-        if (argc < 9 || argc > 10) {
+        const bool hbs = argc >= 8 && isHbsPath(argv[7]);
+        if (argc < (hbs ? 8 : 9) || argc > 10) {
             cerr << "Incorrect arguments for dump command" << endl;
             cerr << "Usage: straw dump <observed/oe/expected> <NONE/VC/VC_SQRT/KR> <hicFile> <BP/FRAG> <binsize> <outputFile> <compressed> [-intra-short|-intra-long|-inter|-intra]" << endl;
             exit(1);
@@ -53,12 +61,12 @@ int main(int argc, char *argv[])
         string unit = argv[5];
         int32_t binsize = stoi(argv[6]);
         string outputPath = argv[7];
-        bool compressed = (string(argv[8]) == "1" || string(argv[8]) == "true" || string(argv[8]) == "compressed");
+        bool compressed = argc >= 9 && (string(argv[8]) == "1" || string(argv[8]) == "true" || string(argv[8]) == "compressed");
         ContactFilter filter = ContactFilter::ALL;
         
         // Parse optional filter argument more flexibly
-        if (argc == 10) {
-            string arg = argv[9];
+        if (argc == 10 || (hbs && argc == 9 && argv[8][0] == '-')) {
+            string arg = argv[argc - 1];
             if (containsIgnoreCase(arg, "inter")) {
                 filter = ContactFilter::INTER;
             } else if (containsIgnoreCase(arg, "intra")) {
@@ -72,6 +80,12 @@ int main(int argc, char *argv[])
             }
         }
 
+        if (hbs) {
+            if (matrixType != "observed" || norm != "NONE" || unit != "BP")
+                throw runtime_error("HBS output requires observed NONE BP (integer raw counts)");
+            dumpHbs(fname, outputPath, binsize, filter);
+            return 0;
+        }
         dumpGenomeWideDataAtResolution(matrixType, norm, fname, unit, binsize, outputPath, compressed, filter);
         return 0;
     }
@@ -81,6 +95,9 @@ int main(int argc, char *argv[])
         cerr << "Incorrect arguments" << endl;
         cerr << "Usage: straw [observed/oe/expected] <NONE/VC/VC_SQRT/KR> <hicFile(s)> <chr1>[:x1:x2] <chr2>[:y1:y2] <BP/FRAG/MATRIX> <binsize>" << endl;
         cerr << "   or: straw dump <observed/oe/expected> <NONE/VC/VC_SQRT/KR> <hicFile> <BP/FRAG> <binsize> <outputFile>" << endl;
+        cerr << "   or: straw dump-norms <hicFile> --output-dir <directory> [--norm <TYPE> ...]" << endl;
+        cerr << "   or: straw subsample <hicFile> <--fraction P|--contacts N> [--resolution BP] [--seed N] [--output output.hbs.gz]" << endl;
+        cerr << "   or: straw compare <first.hic> <second.hic> [options]" << endl;
         exit(1);
     }
     int offset = 0;
@@ -105,6 +122,14 @@ int main(int argc, char *argv[])
             }
             cout << endl;
         }
+    } else if (matrixType == "observed" && norm == "NONE" && straw_v10::isV10(fname)) {
+        straw_v10::File(fname).streamRaw(chr1loc, chr2loc, unit, binsize,
+            [binsize](const straw_v10::Record& record) {
+                const auto x = static_cast<unsigned long long>(record.binX) * binsize;
+                const auto y = static_cast<unsigned long long>(record.binY) * binsize;
+                if (record.isScore) printf("%llu\t%llu\t%.14g\n", x, y, record.score);
+                else printf("%llu\t%llu\t%llu\n", x, y, static_cast<unsigned long long>(record.count));
+            });
     } else {
         vector<contactRecord> records;
         records = straw(matrixType, norm, fname, chr1loc, chr2loc, unit, binsize);
@@ -112,4 +137,10 @@ int main(int argc, char *argv[])
             printf("%d\t%d\t%.14g\n", records[i].binX, records[i].binY, records[i].counts);
         }
     }
+    return 0;
+}
+
+int main(int argc, char* argv[]) {
+    try { return run(argc, argv); }
+    catch (const std::exception& e) { std::cerr << "Error: " << e.what() << std::endl; return 1; }
 }

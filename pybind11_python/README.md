@@ -3,6 +3,25 @@
 Straw is library which allows rapid streaming of contact data from .hic files. 
 To learn more about Hi-C data and 3D genomics, visit https://aidenlab.gitbook.io/juicebox/
 
+The reader supports legacy V6-V9 files and consolidated-format V10 files. V10
+queries include materialized and derived resolutions, Zstandard-compressed
+blocks and vectors, BP/FRAG units, and normalization and expected-value data.
+Numeric V10 region values are consumed as supplied without requiring or
+inferring a coordinate origin. As in V9, `start:end` includes both numeric
+endpoints and selects bin starts inside that interval. Point queries include
+the bin at that coordinate. Dense results span `floor(start/bin)` through
+`floor(end/bin)`, including the final row and column.
+Slice and HBS creation are intentionally C++-only and are not exposed by the
+Python module.
+
+V10 trans `oe` and `expected` queries use the raw whole-matrix mean
+`(sumCountsOrScores / nBins1) / nBins2`, as in V9, without requiring cis expected
+vectors. Normalization applies to the numerator only. V10 bin geometry includes
+partial BP bins and uses fragment counts for FRAG; derived queries use their
+target descriptor. Query windows do not change the mean. Rebuild the extension
+to pick up changes in the shared C++ reader. After building in place, run
+`python tests/test_trans_v10.py` to check both direct and prepared queries.
+
 Once you've installed the library with `pip install hic-straw`, you can import your code with `import hicstraw`. 
 
 ## New usage to directly get numpy matrix
@@ -108,4 +127,3 @@ hicstraw.straw(data_type, normalization, file, region_x, region_y, 'BP', resolut
 `resolution`: typically `2500000`, `1000000`, `500000`, `100000`, `50000`, `25000`, `10000`, `5000`, etc.<br><br>
 Note: the normalization, resolution, and chromosome/regions must already exist in the .hic to be read 
 (i.e. they are not calculated by straw, only read from the file if available)<br>
-
