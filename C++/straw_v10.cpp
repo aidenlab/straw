@@ -15,6 +15,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <zstd.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 
 namespace straw_v10 {
 namespace {
@@ -257,6 +260,22 @@ class DerivedRuns {
 };
 uint32_t distanceDepth(uint64_t d, uint32_t blockBinCount) {
     uint32_t depth = 0;
+#if defined(_MSC_VER) && !defined(__clang__)
+    uint64_t distanceHigh;
+    const uint64_t distanceLow = _umul128(d, d, &distanceHigh);
+    while (depth < 32) {
+        const uint64_t scaled = ((uint64_t(1) << (depth + 1)) - 1) * blockBinCount;
+        uint64_t high;
+        const uint64_t low = _umul128(scaled, scaled, &high);
+        // Compare twice the scaled square to d squared without truncation.
+        if (high >> 63)
+            break;
+        high = (high << 1) | (low >> 63);
+        if (high > distanceHigh || (high == distanceHigh && (low << 1) > distanceLow))
+            break;
+        ++depth;
+    }
+#else
     using Wide = unsigned __int128;
     Wide lhs = Wide(d) * d, scale = Wide(2) * blockBinCount * blockBinCount;
     while (depth < 32) {
@@ -265,6 +284,7 @@ uint32_t distanceDepth(uint64_t d, uint32_t blockBinCount) {
             break;
         ++depth;
     }
+#endif
     return depth;
 }
 

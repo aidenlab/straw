@@ -5,7 +5,7 @@ import setuptools
 import os
 import glob
 
-__version__ = '1.4.0'
+__version__ = '1.5.0'
 
 
 def existing_paths(*paths):

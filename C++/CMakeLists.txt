@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.13)  # CMake version check
-project(straw LANGUAGES C CXX)
+project(straw VERSION 1.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 14)            # Enable c++14 standard
+if(WIN32)
+  add_compile_definitions(NOMINMAX)
+endif()
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
@@ -18,6 +21,7 @@ else()
 endif()
 
 add_library(straw_core STATIC straw.cpp straw_v10.cpp hbs.cpp norm_vectors.cpp)
+target_compile_features(straw_core PRIVATE cxx_std_17)
 set_target_properties(straw_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(straw_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
@@ -26,6 +30,7 @@ target_link_libraries(straw_core PUBLIC
   CURL::libcurl ZLIB::ZLIB Threads::Threads ${STRAW_ZSTD_TARGET})
 
 add_executable(straw_cli main.cpp subsample.cpp compare.cpp norm_dump.cpp)
+target_compile_features(straw_cli PRIVATE cxx_std_17)
 set_target_properties(straw_cli PROPERTIES OUTPUT_NAME straw)
 target_link_libraries(straw_cli PRIVATE straw_core)
 
@@ -36,6 +41,14 @@ add_executable(straw_benchmark_query benchmark_query.cpp)
 target_link_libraries(straw_benchmark_query PRIVATE straw_core)
 
 include(CTest)
+
+if(BUILD_TESTING)
+  if(MSVC)
+    set(STRAW_KEEP_ASSERTIONS /UNDEBUG)
+  else()
+    set(STRAW_KEEP_ASSERTIONS -UNDEBUG)
+  endif()
+endif()
 
 option(STRAW_BUILD_C_API "Build the stable libstraw C API" ON)
 if(STRAW_BUILD_C_API)
@@ -103,7 +116,7 @@ endif()
 if(BUILD_TESTING)
   add_executable(reader_extras tests/reader_extras.cpp)
   target_link_libraries(reader_extras PRIVATE straw_core)
-  target_compile_options(reader_extras PRIVATE -UNDEBUG)
+  target_compile_options(reader_extras PRIVATE ${STRAW_KEEP_ASSERTIONS})
   add_test(NAME reader_extras COMMAND reader_extras ${CMAKE_CURRENT_SOURCE_DIR}/../R/inst/extdata/test.hic)
   if(Python3_Interpreter_FOUND AND STRAW_TEST_HTTP)
     add_test(NAME http_interrupt
@@ -114,7 +127,7 @@ if(BUILD_TESTING)
   target_include_directories(scaled_all_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(scaled_all_probe PRIVATE straw_core)
   # Assertions must remain enabled in Release test builds.
-  target_compile_options(scaled_all_probe PRIVATE -UNDEBUG)
+  target_compile_options(scaled_all_probe PRIVATE ${STRAW_KEEP_ASSERTIONS})
   add_test(NAME scaled_all COMMAND scaled_all_probe ${CMAKE_CURRENT_SOURCE_DIR}/tests/pseudo-all.hic
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/kilobase-all.hic)
 endif()

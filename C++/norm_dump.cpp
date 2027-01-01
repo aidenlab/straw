@@ -1,16 +1,15 @@
 #include "norm_vectors.h"
+#include "temporary_file.h"
 #include <algorithm>
-#include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <map>
 #include <set>
 #include <stdexcept>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace {
 const char *usage =
@@ -23,15 +22,13 @@ void check(bool ok, const std::string &message) {
 }
 void directory(const std::string &path) {
     check(!path.empty(), "empty output directory");
-    struct stat st;
-    if (stat(path.c_str(), &st) == 0) {
-        check(S_ISDIR(st.st_mode), "output directory is not a directory: " + path);
+    std::error_code error;
+    if (std::filesystem::exists(path, error)) {
+        check(std::filesystem::is_directory(path, error), "output directory is not a directory: " + path);
         return;
     }
-    auto slash = path.find_last_of('/');
-    if (slash != std::string::npos && slash > 0) directory(path.substr(0, slash));
-    check(mkdir(path.c_str(), 0777) == 0 || (errno == EEXIST && stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)),
-          "cannot create output directory: " + path);
+    std::filesystem::create_directories(path, error);
+    check(!error, "cannot create output directory: " + path);
 }
 std::string filename(const std::string &name) {
     std::string out;
@@ -52,20 +49,23 @@ struct Output {
     std::ofstream stream;
     bool published = false, committed = false;
     explicit Output(const std::string &target) : path(target) {
-        struct stat st;
-        check(lstat(path.c_str(), &st) != 0 && errno == ENOENT,
+        std::error_code error;
+        const auto status = std::filesystem::symlink_status(path, error);
+        check(status.type() == std::filesystem::file_type::not_found &&
+                  (!error || error == std::errc::no_such_file_or_directory),
               "output already exists or cannot be accessed: " + path);
         std::string pattern = path + ".tmp.XXXXXX";
         std::vector<char> bytes(pattern.begin(), pattern.end()); bytes.push_back(0);
-        int fd = mkstemp(bytes.data());
+        int fd = strawCreateTemporaryFile(bytes.data());
         check(fd >= 0, "cannot create output: " + path);
-        close(fd); temporary = bytes.data();
+        strawCloseFileDescriptor(fd); temporary = bytes.data();
         stream.open(temporary);
-        if (!stream) { unlink(temporary.c_str()); throw std::runtime_error("cannot open output: " + path); }
+        if (!stream) { std::remove(temporary.c_str()); throw std::runtime_error("cannot open output: " + path); }
     }
     ~Output() {
-        if (!temporary.empty()) unlink(temporary.c_str());
-        if (published && !committed) unlink(path.c_str());
+        stream.close();
+        if (!temporary.empty()) std::remove(temporary.c_str());
+        if (published && !committed) std::remove(path.c_str());
     }
     void finish() {
         stream.close(); check(bool(stream), "error writing output: " + path);
@@ -73,9 +73,11 @@ struct Output {
     void publish() {
         // Link rather than rename: an output created concurrently must never
         // be overwritten. Both paths are in the same directory/filesystem.
-        check(link(temporary.c_str(), path.c_str()) == 0,
+        std::error_code error;
+        std::filesystem::create_hard_link(temporary, path, error);
+        check(!error,
               "cannot publish output (existing files are not overwritten): " + path);
-        published = true; unlink(temporary.c_str()); temporary.clear();
+        published = true; std::remove(temporary.c_str()); temporary.clear();
     }
 };
 }

@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>HicStraw.Native</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.5.0</Version>
     <Description>Thin .NET bindings for the native libstraw .hic reader.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -14,6 +14,6 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="../README.md" Pack="true" PackagePath="/" Link="README.md" />
-    <None Include="runtimes/**/native/*" Pack="true" PackagePath="runtimes/%(RecursiveDir)" />
+    <None Update="runtimes/**/native/*" Pack="true" PackagePath="%(RelativeDir)" />
   </ItemGroup>
 </Project>
