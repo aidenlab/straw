@@ -687,7 +687,8 @@ struct File::Impl {
         // are decoded in index order and cells within a block in row order.
         // Passing that deadline proves no future cell can contribute to it.
         using Deadline = std::tuple<uint32_t, uint64_t, uint64_t>;
-        std::priority_queue<Deadline, std::vector<Deadline>, std::greater<Deadline>> deadlines;
+        using DeadlineQueue = std::priority_queue<Deadline, std::vector<Deadline>, std::greater<Deadline>>;
+        DeadlineQueue deadlines;
         std::unordered_map<uint64_t, Acc> active;
         size_t bufferedScores = 0;
         const auto &index = blockIndex(source);
@@ -744,7 +745,7 @@ struct File::Impl {
                 }
             }
             active.clear();
-            decltype(deadlines)().swap(deadlines);
+            DeadlineQueue{}.swap(deadlines);
             spilling = true;
         };
         materialized(key, source, x0 * factor, std::min(x1 * factor, nx),
