@@ -188,7 +188,9 @@ def main():
                 for mt, trans in [('observed', False), ('observed', True), ('oe', True), ('expected', True)]:
                     requests.clear()
                     assert query(args.binary, base+'/direct', mt, trans=trans) == query(args.binary, direct, mt, trans=trans)
-                    assert ('/direct', layout['nvi'], layout['nvi'] + layout['index_size'] - 1) in requests, requests
+                    # One request starts at the index and covers it.
+                    assert any(first == layout['nvi'] and last >= first + layout['index_size'] - 1
+                               for _, first, last in requests), requests
                     assert not any(layout['raw_begin'] <= first < layout['nvi'] or
                                    first <= layout['raw_begin'] + 65536 <= last
                                    for _, first, last in requests), requests

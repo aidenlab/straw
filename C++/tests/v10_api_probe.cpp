@@ -37,6 +37,11 @@ int main(int argc, char **argv) {
         } else if (mode == "norm") {
             for (double v : file.normalization(argv[3], "BP", std::stoi(argv[4]), "VC"))
                 std::cout << v << '\n';
+        } else if (mode == "expected") {
+            // The curve for a chromosome, or the genome-wide one for "".
+            std::vector<double> values;
+            if (!getExpectedVectorForFile(path, argv[3], std::stoi(argv[4]), argv[5], values)) return 3;
+            for (double v : values) std::cout << v << '\n';
         } else if (mode == "meta") {
             for (auto c : getChromosomesForFile(path))
                 std::cout << c.index << ' ' << c.name << ' ' << c.length << '\n';

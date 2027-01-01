@@ -66,6 +66,9 @@ class File {
                                       int32_t resolution, const std::string &norm);
     std::vector<double> expected(const std::string &chr, const std::string &unit,
                                  int32_t resolution, const std::string &norm);
+    // The stored curve itself, which expected() divides by a chromosome's scale.
+    std::vector<double> genomeWideExpected(const std::string &unit, int32_t resolution,
+                                           const std::string &norm);
     void stream(const std::string &matrixType, const std::string &norm, const std::string &chr1loc,
                 const std::string &chr2loc, const std::string &unit, int32_t resolution,
                 const StrawRecordCallback &callback);

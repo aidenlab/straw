@@ -90,6 +90,7 @@ straw_status_t classify(const std::exception &error, straw_error_t **out_error) 
     if (const auto *typed = dynamic_cast<const StrawException *>(&error)) {
         switch (typed->code()) {
             case StrawErrorCode::InvalidArgument: status = STRAW_STATUS_INVALID_ARGUMENT; break;
+            case StrawErrorCode::Interrupted:
             case StrawErrorCode::Io: status = STRAW_STATUS_IO_ERROR; break;
             case StrawErrorCode::UnsupportedVersion: status = STRAW_STATUS_UNSUPPORTED_VERSION; break;
             case StrawErrorCode::CorruptFile: status = STRAW_STATUS_CORRUPT_FILE; break;

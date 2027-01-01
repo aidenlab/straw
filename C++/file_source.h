@@ -1,10 +1,12 @@
 #pragma once
 // Bounded local/HTTP byte ranges shared by the V9 vector and V10 readers.
 #include "v10_binary.h"
+#include "straw_network.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <fstream>
+#include <istream>
 #include <mutex>
 #include <curl/curl.h>
 namespace straw_file {
@@ -65,9 +67,7 @@ struct Source {
             curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
             curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
             curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
-            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
-            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
-            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
+            straw_network::prepare(curl);
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write);
             curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
             curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header);
@@ -107,6 +107,7 @@ struct Source {
         std::string range = std::to_string(pos) + "-" + std::to_string(add(pos, len) - 1);
         curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
         CURLcode rc = curl_easy_perform(curl);
+        straw_network::throwIfInterrupted(rc);
         long status = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
         require(rc == CURLE_OK, std::string("HTTP range read failed: ") + curl_easy_strerror(rc));
@@ -116,5 +117,59 @@ struct Source {
         interval(pos, len);
         return std::move(response);
     }
+};
+
+// Seekable input over a Source. Each refill that follows on from the last one
+// reads twice as much, so a walk through an index takes few requests while a
+// jump to a small record stays cheap.
+class SourceBuffer : public std::streambuf {
+  public:
+    explicit SourceBuffer(const std::string &path) : source(path) {
+        if (!source.size) source.read(0, 1);  // the first response gives the size
+    }
+  protected:
+    int_type underflow() override {
+        if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+        const uint64_t next = start + buffer.size();
+        if (next >= source.size) return traits_type::eof();
+        piece = buffer.empty() ? 16 * 1024 : std::min<uint64_t>(piece * 2, 1024 * 1024);
+        const uint64_t length = std::min<uint64_t>(piece, source.size - next);
+        buffer = source.read(next, length);
+        start = next;
+        char *p = reinterpret_cast<char *>(buffer.data());
+        setg(p, p, p + buffer.size());
+        return traits_type::to_int_type(*gptr());
+    }
+    pos_type seekoff(off_type off, std::ios_base::seekdir dir, std::ios_base::openmode which) override {
+        const uint64_t at = start + uint64_t(gptr() - eback());
+        const uint64_t base = dir == std::ios_base::beg ? 0 : dir == std::ios_base::cur ? at : source.size;
+        return seekpos(pos_type(off_type(base) + off), which);
+    }
+    pos_type seekpos(pos_type position, std::ios_base::openmode) override {
+        const off_type to = position;
+        if (to < 0 || uint64_t(to) > source.size) return pos_type(off_type(-1));
+        if (uint64_t(to) >= start && uint64_t(to) - start <= buffer.size()) {
+            setg(eback(), eback() + (uint64_t(to) - start), egptr());
+        } else {
+            buffer.clear();
+            start = uint64_t(to);
+            setg(nullptr, nullptr, nullptr);
+        }
+        return position;
+    }
+  private:
+    Source source;
+    Bytes buffer;
+    uint64_t start = 0, piece = 0;
+};
+class Stream : public std::istream {
+  public:
+    explicit Stream(const std::string &path) : std::istream(nullptr), contents(path) {
+        rdbuf(&contents);
+        // A failed or interrupted download must not look like the end of the file.
+        exceptions(std::ios::badbit);
+    }
+  private:
+    SourceBuffer contents;
 };
 }

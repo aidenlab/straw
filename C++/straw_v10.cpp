@@ -1116,6 +1116,14 @@ std::vector<double> File::expected(const std::string &chr, const std::string &un
     for (auto &value : values) value /= scale;
     return values;
 }
+std::vector<double> File::genomeWideExpected(const std::string &unit, int32_t resolution,
+                                             const std::string &norm) {
+    auto &p = *impl;
+    auto u = unitId(unit);
+    double scale = 1;
+    return p.vector(norm == "NONE" ? 1 : 2, norm == "NONE" ? 0 : p.normId(norm), 0, u,
+                    p.resolutionId(u, resolution), scale);
+}
 void File::stream(const std::string &matrixType, const std::string &norm,
                   const std::string &chr1loc, const std::string &chr2loc, const std::string &unit,
                   int32_t resolution, const StrawRecordCallback &cb) {

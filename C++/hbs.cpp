@@ -26,7 +26,7 @@ HbsWriter::HbsWriter(const std::string& input, const std::string& output,
     : output_(output), resolution_(resolution) {
     struct stat in{}, out{};
     if (input == output || (stat(input.c_str(), &in) == 0 && stat(output.c_str(), &out) == 0 &&
-                           in.st_dev == out.st_dev && in.st_ino == out.st_ino))
+                           in.st_ino != 0 && in.st_dev == out.st_dev && in.st_ino == out.st_ino))
         throw std::runtime_error("HBS: input and output must differ");
     if (!resolution || resolution > INT32_MAX || chromosomes.size() > 65536)
         throw std::runtime_error("HBS: invalid resolution or too many chromosomes");

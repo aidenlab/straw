@@ -111,6 +111,7 @@ char *getData(CURL *curl, int64_t position, int64_t chunksize, int64_t &received
     if (res != CURLE_OK) {
         const string message = string("curl_easy_perform() failed: ") + curl_easy_strerror(res);
         free(chunk.memory);
+        straw_network::throwIfInterrupted(res);
         throw runtime_error(message);
     }
 
@@ -134,6 +135,56 @@ char *getData(CURL *curl, int64_t position, int64_t chunksize, int64_t &received
 
     received = static_cast<int64_t>(chunk.size);
     return chunk.memory;
+}
+
+namespace straw_network {
+StrawInterruptCheck &interruptCheck() {
+    static thread_local StrawInterruptCheck check;
+    return check;
+}
+
+static int progress(void *, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    const auto &check = interruptCheck();
+    try {
+        return check && check() ? 1 : 0;
+    } catch (...) {
+        return 1;  // an exception must not pass through libcurl
+    }
+}
+
+// Readers open a transfer handle for each step. Sharing keeps the server
+// connection between those of one thread; no locks, as no other thread uses it.
+static CURLSH *connections() {
+    struct Share {
+        CURLSH *share = curl_share_init();
+        Share() {
+            for (auto data : {CURL_LOCK_DATA_CONNECT, CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION})
+                if (share) curl_share_setopt(share, CURLSHOPT_SHARE, data);
+        }
+        ~Share() { curl_share_cleanup(share); }  // refuses while a handle still uses it
+    };
+    static thread_local Share share;
+    return share.share;
+}
+
+void prepare(CURL *curl) {
+    curl_easy_setopt(curl, CURLOPT_SHARE, connections());
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);  // needed for timeouts off the main thread
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+}
+
+void throwIfInterrupted(CURLcode result) {
+    if (result == CURLE_ABORTED_BY_CALLBACK)
+        throw StrawException(StrawErrorCode::Interrupted, "the download was interrupted");
+}
+}
+
+void setStrawInterruptCheck(StrawInterruptCheck check) {
+    straw_network::interruptCheck() = std::move(check);
 }
 
 bool readMagicString(istream &fin) {
@@ -209,6 +260,7 @@ static CURL *initCURL(const char *url) {
         curl_easy_setopt(curl, CURLOPT_URL, url);
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(curl, CURLOPT_USERAGENT, "straw");
+        straw_network::prepare(curl);
     } else {
         throw runtime_error("Unable to initialize curl");
     }
@@ -382,32 +434,6 @@ void populateVectorWithDoubles(istream &fin, vector<double> &vector, int64_t nVa
     }
 }
 
-int64_t readThroughExpectedVectorURL(CURL *curl, int64_t currentPointer, int32_t version, vector<double> &expectedValues, int64_t nValues,
-                               bool store, int32_t /*resolution*/) {
-    if (store) {
-        int64_t bufferSize = static_cast<int64_t>(nValues) * sizeof(double) + 10000;
-        if (version > 8) {
-            bufferSize = static_cast<int64_t>(nValues) * sizeof(float) + 10000;
-        }
-        int64_t received = 0;
-        char *buffer = getData(curl, currentPointer, bufferSize, received);
-        memstream fin(buffer, received);
-
-        if (version > 8) {
-            populateVectorWithFloats(fin, expectedValues, nValues);
-        } else {
-            populateVectorWithDoubles(fin, expectedValues, nValues);
-        }
-        free(buffer);
-    }
-
-    if (version > 8) {
-        return nValues * sizeof(float);
-    } else {
-        return nValues * sizeof(double);
-    }
-}
-
 void readThroughExpectedVector(int32_t version, istream &fin, vector<double> &expectedValues, int64_t nValues,
                                bool store, int32_t /*resolution*/) {
     if (store) {
@@ -422,44 +448,6 @@ void readThroughExpectedVector(int32_t version, istream &fin, vector<double> &ex
         } else {
             fin.seekg(nValues * sizeof(double), ios_base::cur);
         }
-    }
-}
-
-int64_t readThroughNormalizationFactorsURL(CURL *curl, int64_t currentPointer, int32_t version, bool store, vector<double> &expectedValues,
-                                     int32_t c1, int32_t nNormalizationFactors) {
-
-    if (store) {
-        int64_t bufferSize = static_cast<int64_t>(nNormalizationFactors) *
-                                 (sizeof(int32_t) + sizeof(double)) + 10000;
-        if (version > 8) {
-            bufferSize = static_cast<int64_t>(nNormalizationFactors) *
-                             (sizeof(int32_t) + sizeof(float)) + 10000;
-        }
-        int64_t received = 0;
-        char *buffer = getData(curl, currentPointer, bufferSize, received);
-        memstream fin(buffer, received);
-
-        for (int j = 0; j < nNormalizationFactors; j++) {
-            int32_t chrIdx = readInt32FromFile(fin);
-            double v;
-            if (version > 8) {
-                v = readFloatFromFile(fin);
-            } else {
-                v = readDoubleFromFile(fin);
-            }
-            if (chrIdx == c1) {
-                for (double &expectedValue : expectedValues) {
-                    expectedValue = expectedValue / v;
-                }
-            }
-        }
-        free(buffer);
-    }
-
-    if (version > 8) {
-        return nNormalizationFactors * (sizeof(int32_t) + sizeof(float));
-    } else {
-        return nNormalizationFactors * (sizeof(int32_t) + sizeof(double));
     }
 }
 
@@ -490,267 +478,10 @@ void readThroughNormalizationFactors(istream &fin, int32_t version, bool store, 
     }
 }
 
-int64_t readStringFromURL(istream &fin, string &basicString) {
-    getline(fin, basicString, '\0');
-    return (basicString.length() + 1);
-}
-
 // reads the footer from the master pointer location. takes in the chromosomes,
 // norm, unit (BP or FRAG) and resolution or binsize, and sets the file
 // position of the matrix and the normalization vectors for those chromosomes
 // at the given normalization and resolution
-bool readFooterURL(CURL *curl, int64_t master, int32_t version, int32_t c1, int32_t c2, const string &matrixType,
-                const string &norm, const string &unit, int32_t resolution, int64_t &myFilePos,
-                indexEntry &c1NormEntry, indexEntry &c2NormEntry, vector<double> &expectedValues,
-                int64_t nviPosition, int64_t nviLength) {
-
-    int64_t currentPointer = master;
-
-    int64_t received = 0;
-    char *buffer = getData(curl, currentPointer, 100, received);
-    memstream newFin(buffer, received);
-
-    if (version > 8) {
-        readInt64FromFile(newFin);
-        currentPointer += 8;
-    } else {
-        readInt32FromFile(newFin);
-        currentPointer += 4;
-    }
-
-    stringstream ss;
-    ss << c1 << "_" << c2;
-    string key = ss.str();
-
-
-    int32_t nEntries = readInt32FromFile(newFin);
-
-    currentPointer += 4;
-    free(buffer);
-
-    // 50 bytes/entry is a heuristic for a variable-length key plus 12 fixed
-    // bytes. Compute in int64 so a large nEntries cannot overflow into a
-    // negative (and therefore malformed) range length.
-    int64_t bufferSize0 = max<int64_t>(1024, static_cast<int64_t>(nEntries) * 50);
-    buffer = getData(curl, currentPointer, bufferSize0, received);
-
-    memstream newFin2(buffer, received);
-
-
-    bool found = false;
-    for (int i = 0; i < nEntries; i++) {
-        string keyStr;
-
-        currentPointer += readStringFromURL(newFin2, keyStr);
-
-        int64_t fpos = readInt64FromFile(newFin2);
-        int32_t sizeinbytes = readInt32FromFile(newFin2);
-
-        currentPointer += 12;
-        if (keyStr == key) {
-            myFilePos = fpos;
-            found = true;
-        }
-    }
-    free(buffer);
-    if (!found) {
-        cerr << "Remote file doesn't have the given chr_chr map " << key << endl;
-        return false;
-    }
-
-    if ((matrixType == "observed" && norm == "NONE") ||
-        ((matrixType == "oe" || matrixType == "expected") && norm == "NONE" && c1 != c2))
-        return true; // no need to read norm vector index
-
-    // Observed and trans queries do not need cis expected-value vectors.
-    if (version == 9 && nviPosition > 0 && nviLength > 0 && norm != "NONE" &&
-        (matrixType == "observed" || c1 != c2)) {
-        if (uint64_t(nviLength) > straw_v10::allocationLimit || nviPosition > INT64_MAX - nviLength)
-            throw runtime_error("v9 normalization index exceeds allocation limit");
-        int64_t size = 0;
-        unique_ptr<char, decltype(&free)> bytes(getData(curl, nviPosition, nviLength, size), &free);
-        if (size != nviLength) throw runtime_error("truncated v9 normalization index");
-        const auto entries = straw_v9::normalizationIndex(reinterpret_cast<const uint8_t *>(bytes.get()), size);
-        if (!straw_v9::findNormalizationEntries(entries, c1, c2, norm, unit, resolution, c1NormEntry, c2NormEntry))
-            throw runtime_error("v9 normalization vectors not found for requested chromosomes, unit and resolution");
-        return true;
-    }
-
-    // read in and ignore expected value maps; don't store; reading these to
-    // get to norm vector index
-    buffer = getData(curl, currentPointer, 100, received);
-
-    memstream newFin3(buffer, received);
-
-    int32_t nExpectedValues = readInt32FromFile(newFin3);
-
-    currentPointer += 4;
-    free(buffer);
-    for (int i = 0; i < nExpectedValues; i++) {
-
-        buffer = getData(curl, currentPointer, 1000, received);
-
-        memstream newFin4(buffer, received);
-
-        string unit0;
-        currentPointer += readStringFromURL(newFin4, unit0);
-
-        int32_t binSize = readInt32FromFile(newFin4);
-
-        currentPointer += 4;
-
-        int64_t nValues;
-        if (version > 8) {
-
-            nValues = readInt64FromFile(newFin4);
-            currentPointer += 8;
-        } else {
-            nValues = (int64_t) readInt32FromFile(newFin4);
-
-            currentPointer += 4;
-        }
-
-        free(buffer);
-
-        bool store = c1 == c2 && (matrixType == "oe" || matrixType == "expected") && norm == "NONE" && unit0 == unit &&
-                     binSize == resolution;
-
-        currentPointer += readThroughExpectedVectorURL(curl, currentPointer, version, expectedValues, nValues, store, resolution);
-
-        buffer = getData(curl, currentPointer, 100, received);
-
-        memstream newFin5(buffer, received);
-        int32_t nNormalizationFactors = readInt32FromFile(newFin5);
-
-        currentPointer += 4;
-        free(buffer);
-
-        currentPointer += readThroughNormalizationFactorsURL(curl, currentPointer, version, store, expectedValues, c1, nNormalizationFactors);
-    }
-
-    if (c1 == c2 && (matrixType == "oe" || matrixType == "expected") && norm == "NONE") {
-        if (expectedValues.empty()) {
-            cerr << "Remote file did not contain expected values vectors at " << resolution << " " << unit << endl;
-            return false;
-        }
-        return true;
-    }
-
-    buffer = getData(curl, currentPointer, 100, received);
-
-    memstream newFin6(buffer, received);
-    nExpectedValues = readInt32FromFile(newFin6);
-
-    currentPointer += 4;
-    free(buffer);
-    for (int i = 0; i < nExpectedValues; i++) {
-        buffer = getData(curl, currentPointer, 1000, received);
-
-        memstream newFin7(buffer, received);
-
-        string nType, unit0;
-        currentPointer += readStringFromURL(newFin7, nType);
-        currentPointer += readStringFromURL(newFin7, unit0);
-
-        int32_t binSize = readInt32FromFile(newFin7);
-
-        currentPointer += 4;
-
-        int64_t nValues;
-        if (version > 8) {
-
-            nValues = readInt64FromFile(newFin7);
-            currentPointer += 8;
-        } else {
-            nValues = (int64_t) readInt32FromFile(newFin7);
-
-            currentPointer += 4;
-        }
-        bool store = c1 == c2 && (matrixType == "oe" || matrixType == "expected") && nType == norm && unit0 == unit &&
-                     binSize == resolution;
-
-        free(buffer);
-
-        currentPointer += readThroughExpectedVectorURL(curl, currentPointer, version, expectedValues, nValues, store, resolution);
-
-        buffer = getData(curl, currentPointer, 100, received);
-
-        memstream newFin8(buffer, received);
-        int32_t nNormalizationFactors = readInt32FromFile(newFin8);
-
-        currentPointer += 4;
-        free(buffer);
-
-        currentPointer += readThroughNormalizationFactorsURL(curl, currentPointer, version, store, expectedValues, c1, nNormalizationFactors);
-    }
-
-    if (c1 == c2 && (matrixType == "oe" || matrixType == "expected") && norm != "NONE") {
-        if (expectedValues.empty()) {
-            cerr << "Remote file did not contain normalized expected values vectors at " << resolution << " " << unit << endl;
-            return false;
-        }
-    }
-
-    buffer = getData(curl, currentPointer, 100, received);
-
-    memstream newFin9(buffer, received);
-    nEntries = readInt32FromFile(newFin9);
-
-    currentPointer += 4;
-    free(buffer);
-
-    bool found1 = false;
-    bool found2 = false;
-    int64_t bufferSize2 = max<int64_t>(1024, static_cast<int64_t>(nEntries) * 60);
-    buffer = getData(curl, currentPointer, bufferSize2, received);
-
-    memstream newFin10(buffer, received);
-
-    for (int i = 0; i < nEntries; i++) {
-        string normtype;
-        currentPointer += readStringFromURL(newFin10, normtype);
-
-        int32_t chrIdx = readInt32FromFile(newFin10);
-        currentPointer += 4;
-        string unit1;
-        currentPointer += readStringFromURL(newFin10, unit1);
-
-        int32_t resolution1 = readInt32FromFile(newFin10);
-        int64_t filePosition = readInt64FromFile(newFin10);
-
-        currentPointer += 12;
-
-        int64_t sizeInBytes;
-        if (version > 8) {
-
-            sizeInBytes = readInt64FromFile(newFin10);
-            currentPointer += 8;
-        } else {
-            sizeInBytes = (int64_t) readInt32FromFile(newFin10);
-
-            currentPointer += 4;
-        }
-
-        if (chrIdx == c1 && normtype == norm && unit1 == unit && resolution1 == resolution) {
-            c1NormEntry.position = filePosition;
-            c1NormEntry.size = sizeInBytes;
-            found1 = true;
-        }
-        if (chrIdx == c2 && normtype == norm && unit1 == unit && resolution1 == resolution) {
-            c2NormEntry.position = filePosition;
-            c2NormEntry.size = sizeInBytes;
-            found2 = true;
-        }
-    }
-    free(buffer);
-    if (!found1 || !found2) {
-        cerr << "Remote file did not contain " << norm << " normalization vectors for one or both chromosomes at "
-             << resolution << " " << unit << endl;
-        return false;
-    }
-    return true;
-}
-
 bool readFooter(istream &fin, int64_t master, int32_t version, int32_t c1, int32_t c2, const string &matrixType,
                 const string &norm, const string &unit, int32_t resolution, int64_t &myFilePos,
                 indexEntry &c1NormEntry, indexEntry &c2NormEntry, vector<double> &expectedValues,
@@ -946,77 +677,8 @@ map<int32_t, indexEntry> readMatrixZoomData(istream &fin, const string &myunit, 
     if (found) {
         populateBlockMap(fin, nBlocks, blockMap);
     } else {
-        fin.seekg(nBlocks * (sizeof(int32_t) + sizeof(int64_t) + sizeof(int32_t)), ios_base::cur);
+        fin.seekg(int64_t(nBlocks) * (sizeof(int32_t) + sizeof(int64_t) + sizeof(int32_t)), ios_base::cur);
     }
-    return blockMap;
-}
-
-// reads the raw binned contact matrix at specified resolution, setting the block bin count and block column count
-map<int32_t, indexEntry> readMatrixZoomDataHttp(CURL *curl, int64_t &myFilePosition, const string &myunit,
-                                                int32_t mybinsize, float &mySumCounts, int32_t &myBlockBinCount,
-                                                int32_t &myBlockColumnCount, bool &found) {
-    map<int32_t, indexEntry> blockMap;
-    int32_t header_size = 5 * sizeof(int32_t) + 4 * sizeof(float);
-    int64_t received = 0;
-    char *first = getData(curl, myFilePosition, 1, received);
-    if (first[0] == 'B') {
-        header_size += 3;
-    } else if (first[0] == 'F') {
-        header_size += 5;
-    } else {
-        cerr << "Unit not understood" << endl;
-        return blockMap;
-    }
-    free(first);
-    char *buffer = getData(curl, myFilePosition, header_size, received);
-    memstream fin(buffer, received);
-    setValuesForMZD(fin, myunit, mySumCounts, mybinsize, myBlockBinCount, myBlockColumnCount, found);
-    int32_t nBlocks = readInt32FromFile(fin);
-    free(buffer);
-
-    if (found) {
-        int64_t chunkSize = static_cast<int64_t>(nBlocks) *
-                                (sizeof(int32_t) + sizeof(int64_t) + sizeof(int32_t));
-        buffer = getData(curl, myFilePosition + header_size, chunkSize, received);
-        memstream fin2(buffer, received);
-        populateBlockMap(fin2, nBlocks, blockMap);
-        free(buffer);
-    } else {
-        myFilePosition = myFilePosition + header_size
-                         + (nBlocks * (sizeof(int32_t) + sizeof(int64_t) + sizeof(int32_t)));
-    }
-    return blockMap;
-}
-
-// goes to the specified file pointer in http and finds the raw contact matrixType at specified resolution, calling readMatrixZoomData.
-// sets blockbincount and blockcolumncount
-map<int32_t, indexEntry> readMatrixHttp(CURL *curl, int64_t myFilePosition, const string &unit, int32_t resolution,
-                                        float &mySumCounts, int32_t &myBlockBinCount, int32_t &myBlockColumnCount,
-                                        bool &foundResolution) {
-    int32_t size = sizeof(int32_t) * 3;
-    int64_t received = 0;
-    char *buffer = getData(curl, myFilePosition, size, received);
-    memstream bufin(buffer, received);
-
-    int32_t c1 = readInt32FromFile(bufin);
-    int32_t c2 = readInt32FromFile(bufin);
-    int32_t nRes = readInt32FromFile(bufin);
-    int32_t i = 0;
-    bool found = false;
-    myFilePosition = myFilePosition + size;
-    free(buffer);
-    map<int32_t, indexEntry> blockMap;
-
-    while (i < nRes && !found) {
-        // myFilePosition gets updated within call
-        blockMap = readMatrixZoomDataHttp(curl, myFilePosition, unit, resolution, mySumCounts, myBlockBinCount,
-                                          myBlockColumnCount, found);
-        i++;
-    }
-    if (!found) {
-        cerr << "Error finding block data" << endl;
-    }
-    foundResolution = found;
     return blockMap;
 }
 
@@ -1647,21 +1309,13 @@ public:
         this->norm = norm;
         this->resolution = resolution;
 
-        HiCFileStream stream(fileName);
+        straw_file::Stream stream(fileName);
         indexEntry c1NormEntry{}, c2NormEntry{};
-
-        if (stream.isHttp) {
-            foundFooter = readFooterURL(stream.curl, master, version, c1, c2, matrixType, norm, unit,
-                                     resolution,
-                                     myFilePos,
-                                     c1NormEntry, c2NormEntry, expectedValues, nviPosition, nviLength);
-        } else {
-            stream.fin.seekg(master, ios::beg);
-            foundFooter = readFooter(stream.fin, master, version, c1, c2, matrixType, norm,
-                                     unit,
-                                     resolution, myFilePos,
-                                     c1NormEntry, c2NormEntry, expectedValues, nviPosition, nviLength);
-        }
+        stream.seekg(master, ios::beg);
+        foundFooter = readFooter(stream, master, version, c1, c2, matrixType, norm,
+                                 unit,
+                                 resolution, myFilePos,
+                                 c1NormEntry, c2NormEntry, expectedValues, nviPosition, nviLength);
 
         if (!foundFooter) {
             return;
@@ -1684,18 +1338,11 @@ public:
         // Reuse the footer stream rather than opening a second one; over HTTP
         // that second open cost an extra connection for every matrix.
         bool foundResolution = false;
-        if (stream.isHttp) {
-            // readMatrix will assign blockBinCount and blockColumnCount
-            blockMap = readMatrixHttp(stream.curl, myFilePos, unit, resolution, sumCounts,
-                                      blockBinCount,
-                                      blockColumnCount, foundResolution);
-        } else {
-            // readMatrix will assign blockBinCount and blockColumnCount
-            blockMap = readMatrix(stream.fin, myFilePos, unit, resolution, sumCounts,
-                                  blockBinCount,
-                                  blockColumnCount, foundResolution);
-        }
-        stream.close();
+        stream.clear();
+        // readMatrix will assign blockBinCount and blockColumnCount
+        blockMap = readMatrix(stream, myFilePos, unit, resolution, sumCounts,
+                              blockBinCount,
+                              blockColumnCount, foundResolution);
 
         // Without the matrix record there is no block geometry, so every later
         // query would divide by an unset blockBinCount.
@@ -1788,6 +1435,7 @@ public:
         // be shared across threads, hence one per task rather than one per query.
         vector<future<vector<BlockResult>>> futures;
         {
+            const StrawInterruptCheck check = straw_network::interruptCheck();
             ThreadPool pool(numThreads);
             const size_t total = existingBlocks.size();
             for (unsigned int t = 0; t < numThreads; ++t) {
@@ -1795,7 +1443,8 @@ public:
                 const size_t end = total * (t + 1) / numThreads;
                 if (begin >= end) continue;
                 futures.push_back(
-                    pool.enqueue([this, begin, end, &existingBlocks, &origRegionIndices]() {
+                    pool.enqueue([this, begin, end, &existingBlocks, &origRegionIndices, &check]() {
+                        straw_network::interruptCheck() = check;
                         vector<BlockResult> partial;
                         partial.reserve(end - begin);
                         HiCFileStream stream(fileName);
@@ -1868,6 +1517,28 @@ public:
                 callback
             );
         }
+    }
+
+    // Stored blocks that hold any of the given inclusive bins.
+    vector<int32_t> blocksWithBins(int64_t x0, int64_t x1, int64_t y0, int64_t y1) const {
+        vector<int32_t> present;
+        if (!foundFooter || blockMap.empty()) return present;
+        int64_t bins[4] = {x0, x1, y0, y1};
+        set<int32_t> blockNumbers;
+        if (version > 8 && isIntra) {
+            blockNumbers = getBlockNumbers(bins);
+        } else {
+            // getBlockNumbers also takes the bin after the region.
+            const int64_t lastRow = blockMap.rbegin()->first / blockColumnCount;
+            for (int64_t r = y0 / blockBinCount; r <= y1 / blockBinCount && r <= lastRow; ++r)
+                for (int64_t c = x0 / blockBinCount; c <= x1 / blockBinCount && c < blockColumnCount; ++c) {
+                    blockNumbers.insert(static_cast<int32_t>(r * blockColumnCount + c));
+                    if (isIntra) blockNumbers.insert(static_cast<int32_t>(c * blockColumnCount + r));
+                }
+        }
+        for (int32_t number : blockNumbers)
+            if (blockMap.count(number)) present.push_back(number);
+        return present;
     }
 
     vector<vector<float> > getRecordsAsMatrix(int64_t gx0, int64_t gx1, int64_t gy0, int64_t gy1) {
@@ -1960,7 +1631,7 @@ public:
             //content-range: bytes 0-100000/891471462
             if ((size_t) found2 != string::npos) {
                 string total = s.substr(found2 + 1);
-                totalFileSize = stol(total);
+                totalFileSize = stoll(total);  // long has 32 bits on Windows
             }
         }
 
@@ -2070,8 +1741,8 @@ void parsePositions(const string &chrLoc, string &chrom, int64_t &pos1, int64_t 
     }
 
     if (getline(ss, x, ':') && getline(ss, y, ':')) {
-        pos1 = stol(x);
-        pos2 = stol(y);
+        pos1 = stoll(x);
+        pos2 = stoll(y);
     } else {
         pos1 = 0LL;
         pos2 = map.at(chrom).length;
@@ -2093,6 +1764,8 @@ struct StrawPreparedQuery::Impl {
     unique_ptr<HiCFile> legacyFile;
     unique_ptr<MatrixZoomData> legacyZoom;
     unique_ptr<straw_v10::File> v10File;
+    unique_ptr<HiCFileStream> blockStream;
+    bool remote = false;
 
     Impl(const string &path, const string &type, const string &norm,
          const string &first, const string &second, const string &queryUnit,
@@ -2108,7 +1781,7 @@ struct StrawPreparedQuery::Impl {
             throw StrawException(StrawErrorCode::InvalidArgument,
                                  "matrix type must be observed, oe, or expected");
 
-        const bool remote = path.compare(0, 4, "http") == 0;
+        remote = path.compare(0, 4, "http") == 0;
         if (!remote) {
             ifstream input(path, ios::binary);
             if (!input)
@@ -2205,6 +1878,25 @@ struct StrawPreparedQuery::Impl {
             throw StrawException(StrawErrorCode::CorruptFile, error.what());
         }
     }
+
+    vector<contactRecord> readRawBlock(int32_t number) {
+        if (v10File) throw StrawException(StrawErrorCode::UnsupportedOperation, "V10 files have no raw blocks");
+        const auto found = legacyZoom->blockMap.find(number);
+        if (found == legacyZoom->blockMap.end())
+            throw StrawException(StrawErrorCode::NotFound, "no such block");
+        try {
+            if (!blockStream) blockStream.reset(new HiCFileStream(fileName));
+            vector<contactRecord> records = readBlock(*blockStream, found->second, legacyZoom->version);
+            if (transpose) for (auto &record : records) swap(record.binX, record.binY);
+            return records;
+        } catch (const StrawException &) {
+            blockStream.reset();
+            throw;
+        } catch (const exception &error) {
+            blockStream.reset();
+            throw StrawException(remote ? StrawErrorCode::Io : StrawErrorCode::CorruptFile, error.what());
+        }
+    }
 };
 
 StrawPreparedQuery::StrawPreparedQuery(const string &fileName, const string &matrixType,
@@ -2223,6 +1915,18 @@ void StrawPreparedQuery::streamWindow(int64_t xStart, int64_t xEnd,
         throw StrawException(StrawErrorCode::InvalidArgument, "invalid query window");
     impl->stream(xStart, xEnd, yStart, yEnd, callback);
 }
+
+bool StrawPreparedQuery::hasRawBlocks() const { return !impl->v10File; }
+
+vector<int32_t> StrawPreparedQuery::rawBlocks(int64_t xFirst, int64_t xLast, int64_t yFirst, int64_t yLast) const {
+    if (xFirst < 0 || yFirst < 0 || xLast < xFirst || yLast < yFirst || xLast > INT32_MAX || yLast > INT32_MAX)
+        throw StrawException(StrawErrorCode::InvalidArgument, "invalid query window");
+    if (impl->v10File) return {};
+    return impl->transpose ? impl->legacyZoom->blocksWithBins(yFirst, yLast, xFirst, xLast)
+                           : impl->legacyZoom->blocksWithBins(xFirst, xLast, yFirst, yLast);
+}
+
+vector<contactRecord> StrawPreparedQuery::readRawBlock(int32_t number) { return impl->readRawBlock(number); }
 
 bool strawStream(const string &matrixType, const string &norm, const string &fileName, const string &chr1loc,
                  const string &chr2loc, const string &unit, int32_t binsize,
@@ -2360,6 +2064,42 @@ int32_t getVersionForFile(const string &fileName) {
     return HiCFile(fileName).version;
 }
 
+// Names in the vector index that ends a v6-v8 file. A file written without
+// normalization stops before that index.
+static vector<string> legacyNormalizations(const HiCFile &file) {
+    vector<string> names;
+    straw_file::Stream in(file.fileName);
+    in.seekg(file.master);
+    const int64_t length = readInt32FromFile(in);
+    if (!in || length < 0) return names;
+    in.seekg(file.master + 4 + length);
+    const auto count = [&]() -> int32_t {
+        const int32_t n = readInt32FromFile(in);
+        if (n < 0) throw runtime_error("invalid count in the normalization section");
+        return in ? n : 0;
+    };
+    for (int32_t left = count(); left > 0 && in; --left) {  // expected curves
+        string name, unit;
+        getline(in, name, '\0');
+        getline(in, unit, '\0');
+        readInt32FromFile(in);
+        in.seekg(int64_t(count()) * 8, ios::cur);
+        in.seekg(int64_t(count()) * 12, ios::cur);
+    }
+    for (int32_t left = count(); left > 0; --left) {  // vectors
+        string name, unit;
+        getline(in, name, '\0');
+        readInt32FromFile(in);
+        getline(in, unit, '\0');
+        readInt32FromFile(in);
+        readInt64FromFile(in);
+        readInt32FromFile(in);
+        if (!in) throw runtime_error("truncated normalization index");
+        if (names.empty() || names.back() != name) names.push_back(name);
+    }
+    return names;
+}
+
 vector<string> getNormalizationsForFile(const string &fileName) {
     if (straw_v10::isV10(fileName)) {
         vector<string> values = straw_v10::File(fileName).normalizations();
@@ -2379,6 +2119,9 @@ vector<string> getNormalizationsForFile(const string &fileName) {
         for (const auto &entry : vectors.entries())
             if (find(values.begin(), values.end(), entry.normalization) == values.end())
                 values.push_back(entry.normalization);
+    } else {
+        for (const string &name : legacyNormalizations(file))
+            if (find(values.begin(), values.end(), name) == values.end()) values.push_back(name);
     }
     return values;
 }
@@ -2396,22 +2139,14 @@ static vector<int32_t> wholeGenomeResolutions(HiCFile &file) {
         return name == "all";
     });
     if (all == chromosomes.end()) return {};
-    HiCFileStream stream(file.fileName);
+    straw_file::Stream stream(file.fileName);
     int64_t position = 0;
     indexEntry first{}, second{};
     vector<double> expected;
-    bool found = false;
-    if (stream.isHttp) {
-        found = readFooterURL(stream.curl, file.master, file.version, all->index, all->index,
-                              "observed", "NONE", "BP", 0, position, first, second, expected,
-                              file.nviPosition, file.nviLength);
-    } else {
-        stream.fin.seekg(file.master);
-        found = readFooter(stream.fin, file.master, file.version, all->index, all->index,
-                           "observed", "NONE", "BP", 0, position, first, second, expected,
-                           file.nviPosition, file.nviLength);
-    }
-    stream.close();
+    stream.seekg(file.master);
+    const bool found = readFooter(stream, file.master, file.version, all->index, all->index,
+                                  "observed", "NONE", "BP", 0, position, first, second, expected,
+                                  file.nviPosition, file.nviLength);
     if (!found) return {};
     straw_file::Source source(file.fileName);
     auto bytes = source.read(position, 12);
@@ -2644,6 +2379,8 @@ bool getNormalizationVectorForFile(const string &fileName, const string &chromos
         try {
             values = straw_v10::File(fileName).normalization(chromosomeName, unit, binsize, norm);
             return true;
+        } catch (const StrawException &) {
+            throw;
         } catch (const exception &) { return false; }
     }
     HiCFile file(fileName);
@@ -2671,8 +2408,12 @@ bool getExpectedVectorForFile(const string &fileName, const string &chromosomeNa
     values.clear();
     if (straw_v10::isV10(fileName)) {
         try {
-            values = straw_v10::File(fileName).expected(chromosomeName, unit, binsize, norm);
+            straw_v10::File file(fileName);
+            values = chromosomeName.empty() ? file.genomeWideExpected(unit, binsize, norm)
+                                            : file.expected(chromosomeName, unit, binsize, norm);
             return true;
+        } catch (const StrawException &) {
+            throw;
         } catch (const exception &) { return false; }
     }
     HiCFile file(fileName);

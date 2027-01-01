@@ -101,6 +101,15 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND AND STRAW_TEST_HTTP)
 endif()
 
 if(BUILD_TESTING)
+  add_executable(reader_extras tests/reader_extras.cpp)
+  target_link_libraries(reader_extras PRIVATE straw_core)
+  target_compile_options(reader_extras PRIVATE -UNDEBUG)
+  add_test(NAME reader_extras COMMAND reader_extras ${CMAKE_CURRENT_SOURCE_DIR}/../R/inst/extdata/test.hic)
+  if(Python3_Interpreter_FOUND AND STRAW_TEST_HTTP)
+    add_test(NAME http_interrupt
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_http_reading.py
+              $<TARGET_FILE:reader_extras> ${CMAKE_CURRENT_SOURCE_DIR}/../R/inst/extdata/test.hic)
+  endif()
   add_executable(scaled_all_probe tests/scaled_all.cpp)
   target_include_directories(scaled_all_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(scaled_all_probe PRIVATE straw_core)

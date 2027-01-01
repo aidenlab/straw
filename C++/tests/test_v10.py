@@ -279,6 +279,10 @@ def main():
         path.write_bytes(data)
         assert '0\t0\t10' in run([straw, 'expected', 'VC', path, 'chrA', 'chrA', 'BP', 10])
         run([straw, 'observed', 'VC', path, 'chrA', 'chrA', 'BP', 10], ok=False)
+        # The genome-wide curve is the chromosome's before its scale.
+        curves = [[float(v) for v in run([probe, path, 'expected', chrom, 10, 'VC']).split()] for chrom in ('', 'chrA')]
+        scales = {round(g / c, 4) for g, c in zip(*curves) if c}
+        assert len(curves[0]) == len(curves[1]) and len(scales) == 1 and scales != {1.0}, curves
         fixture(path, values=((1 << 53)+1, 1, 5))
         assert f'c {(1 << 53)+1}' in run([probe, path, 'raw', 'chrA', 'chrA', 10])
         assert f'0\t0\t{(1 << 53)+1}' in run([straw, 'observed', 'NONE', path, 'chrA', 'chrA', 'BP', 10])

@@ -122,7 +122,8 @@ enum class StrawErrorCode {
     NotFound,
     Unavailable,
     UnsupportedOperation,
-    Internal
+    Internal,
+    Interrupted
 };
 
 class StrawException : public std::runtime_error {
@@ -132,6 +133,14 @@ public:
 private:
     StrawErrorCode errorCode;
 };
+
+// Asked now and then, at least once a second, while this thread waits for a
+// download. Returning true ends the read with StrawErrorCode::Interrupted.
+// straw() also asks from the threads that it starts. An empty function removes it.
+using StrawInterruptCheck = std::function<bool()>;
+void setStrawInterruptCheck(StrawInterruptCheck check);
+
+using StrawBlockCallback = std::function<void(const std::vector<contactRecord>&)>;
 
 // Retains the parsed file header and prepared matrix/zoom state across window
 // calls. This is the native state held by the stable C straw_query_t handle.
@@ -151,6 +160,14 @@ public:
     void streamWindow(int64_t xStart, int64_t xEnd, int64_t yStart, int64_t yEnd,
                       const StrawRecordCallback &callback);
 
+    // Stored blocks that hold any of these bins (inclusive bin indices), in
+    // increasing order. hasRawBlocks is false for V10, which is not laid out so.
+    bool hasRawBlocks() const;
+    std::vector<int32_t> rawBlocks(int64_t xFirst, int64_t xLast, int64_t yFirst, int64_t yLast) const;
+    // One whole block in file order: raw counts, bin indices, each
+    // intrachromosomal cell once. Consecutive calls share a connection.
+    std::vector<contactRecord> readRawBlock(int32_t number);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;
@@ -165,8 +182,6 @@ std::vector<std::vector<float>> strawAsMatrix(const std::string& matrixType, con
                                             const std::string& chr2loc, const std::string& unit, 
                                             int32_t binsize);
 
-using StrawBlockCallback = std::function<void(const std::vector<contactRecord>&)>;
-
 std::vector<chromosome> getChromosomesForFile(const std::string& fileName);
 
 std::vector<int32_t> getResolutionsForFile(const std::string& fileName,
@@ -176,7 +191,7 @@ std::string getGenomeForFile(const std::string& fileName);
 
 int32_t getVersionForFile(const std::string& fileName);
 
-// V9 enumerates indexed types; V10 returns its type dictionary. NONE is included.
+// V6-V9 enumerate indexed types; V10 returns its type dictionary. NONE is included.
 std::vector<std::string> getNormalizationsForFile(const std::string& fileName);
 
 std::vector<std::pair<std::string, std::string>> getAttributesForFile(
@@ -247,6 +262,8 @@ bool getNormalizationVectorForFile(const std::string& fileName,
                                    std::vector<double>& values,
                                    const std::string& unit = "BP");
 
+// An empty chromosome name asks a V10 file for the genome-wide curve, before any
+// chromosome's scale is applied. Earlier versions return false for it.
 bool getExpectedVectorForFile(const std::string& fileName,
                               const std::string& chromosomeName,
                               int32_t binsize,
