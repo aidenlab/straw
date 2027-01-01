@@ -16,13 +16,16 @@ jobs:
         include:
           - runner: ubuntu-24.04
             rid: linux-x64
-          - runner: macos-13
+          - runner: macos-15-intel
             rid: osx-x64
-          - runner: macos-14
+          - runner: macos-15
             rid: osx-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev zlib1g-dev libzstd-dev pkg-config
@@ -31,31 +34,43 @@ jobs:
         run: brew install curl zstd pkg-config
       - name: Configure, test, and install
         run: |
+          if [[ "${{ runner.os }}" == macOS ]]; then
+            export STRAW_TEST_ZSTD="$(brew --prefix zstd)/lib/libzstd.dylib"
+          fi
           cmake -S C++ -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/stage" -DBUILD_TESTING=ON
           cmake --build build --config Release --parallel
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
           cmake --install build --config Release
+          tar -czf libstraw-${{ matrix.rid }}.tar.gz -C stage .
       - uses: actions/upload-artifact@v4
         with:
           name: libstraw-${{ matrix.rid }}
-          path: stage
+          path: libstraw-${{ matrix.rid }}.tar.gz
+          if-no-files-found: error
 
   windows:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Configure, test, and install
         shell: pwsh
         run: |
-          vcpkg install curl:x64-windows-static zlib:x64-windows-static zstd:x64-windows-static
-          cmake -S C++ -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/stage" -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static -DBUILD_TESTING=ON
+          $PSNativeCommandUseErrorActionPreference = $true
+          vcpkg install curl:x64-windows-static-md zlib:x64-windows-static-md zstd:x64-windows-static-md zstd:x64-windows
+          cmake -S C++ -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/stage" -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DBUILD_TESTING=ON
           cmake --build build --config Release --parallel
-          ctest --test-dir build -C Release --output-on-failure
+          $env:STRAW_TEST_ZSTD = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/zstd.dll"
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
           cmake --install build --config Release
+          tar -czf libstraw-win-x64.tar.gz -C stage .
       - uses: actions/upload-artifact@v4
         with:
           name: libstraw-win-x64
-          path: stage
+          path: libstraw-win-x64.tar.gz
+          if-no-files-found: error
 
   package:
     needs: [unix, windows]
@@ -67,7 +82,16 @@ jobs:
           pattern: libstraw-*
           path: native-assets
       - name: Stage native libraries into language packages
-        run: bash .github/scripts/stage_native_bindings.sh native-assets
+        run: |
+          mkdir -p release
+          for artifact in native-assets/libstraw-*; do
+            name=$(basename "$artifact")
+            archive="$artifact/$name.tar.gz"
+            mkdir -p "$artifact/stage"
+            tar -xzf "$archive" -C "$artifact/stage"
+            cp "$archive" release/
+          done
+          bash .github/scripts/stage_native_bindings.sh native-assets
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'
@@ -76,11 +100,6 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build release archives
         run: |
-          mkdir -p release
-          for artifact in native-assets/libstraw-*; do
-            name=$(basename "$artifact")
-            tar -C "$artifact/stage" -czf "release/$name.tar.gz" .
-          done
           dotnet pack dotnet/Straw/Straw.csproj -c Release -o release
           (cd Ruby && gem build hic-straw.gemspec --output ../release/hic-straw.gem)
           tar -czf release/Straw.jl-native.tar.gz Julia

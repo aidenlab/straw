@@ -1,6 +1,6 @@
 Gem::Specification.new do |spec|
   spec.name = "hic-straw"
-  spec.version = "1.0.0"
+  spec.version = "1.5.0"
   spec.authors = ["Aiden Lab"]
   spec.homepage = "https://github.com/aidenlab/straw"
   spec.summary = "Thin Ruby FFI bindings for libstraw"

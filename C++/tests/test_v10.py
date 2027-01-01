@@ -4,6 +4,7 @@ import ctypes
 import ctypes.util
 import functools
 import http.server
+import os
 import pathlib
 import struct
 import subprocess
@@ -12,7 +13,8 @@ import tempfile
 import threading
 sys.dont_write_bytecode = True
 
-Z = ctypes.CDLL(ctypes.util.find_library('zstd') or '/opt/homebrew/lib/libzstd.dylib')
+Z = ctypes.CDLL(os.environ.get('STRAW_TEST_ZSTD') or ctypes.util.find_library('zstd')
+                or '/opt/homebrew/lib/libzstd.dylib')
 Z.ZSTD_compressBound.argtypes = [ctypes.c_size_t]
 Z.ZSTD_compressBound.restype = ctypes.c_size_t
 Z.ZSTD_compress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]

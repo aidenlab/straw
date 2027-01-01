@@ -222,7 +222,7 @@ straw_status_t guarded(straw_error_t **out_error, Function function) noexcept {
 extern "C" {
 
 uint32_t straw_abi_version(void) { return STRAW_ABI_VERSION; }
-const char *straw_library_version(void) { return "1.0.0"; }
+const char *straw_library_version(void) { return STRAW_LIBRARY_VERSION; }
 
 const char *straw_status_name(straw_status_t status) {
     switch (status) {

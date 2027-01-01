@@ -6,7 +6,7 @@ use FFI::Platypus::Buffer qw(buffer_to_scalar);
 use File::Basename qw(dirname);
 use File::Spec;
 
-our $VERSION = '1.0.0';
+our $VERSION = '1.5.0';
 my $ffi = FFI::Platypus->new(api => 2);
 my $rid = $^O eq 'MSWin32' ? 'win-x64' : $^O eq 'darwin' ? 'osx-arm64' : 'linux-x64';
 my $filename = $^O eq 'MSWin32' ? 'straw.dll' : $^O eq 'darwin' ? 'libstraw.dylib' : 'libstraw.so';

@@ -1,10 +1,10 @@
 #include "hbs.h"
+#include "temporary_file.h"
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <set>
 #include <stdexcept>
-#include <sys/stat.h>
-#include <unistd.h>
 
 bool isHbsPath(const std::string& path) {
     return path.size() >= 7 && path.compare(path.size() - 7, 7, ".hbs.gz") == 0;
@@ -24,9 +24,8 @@ void HbsWriter::number(uint64_t value, unsigned size) {
 HbsWriter::HbsWriter(const std::string& input, const std::string& output,
                      uint32_t resolution, const std::vector<chromosome>& chromosomes)
     : output_(output), resolution_(resolution) {
-    struct stat in{}, out{};
-    if (input == output || (stat(input.c_str(), &in) == 0 && stat(output.c_str(), &out) == 0 &&
-                           in.st_ino != 0 && in.st_dev == out.st_dev && in.st_ino == out.st_ino))
+    std::error_code error;
+    if (input == output || std::filesystem::equivalent(input, output, error))
         throw std::runtime_error("HBS: input and output must differ");
     if (!resolution || resolution > INT32_MAX || chromosomes.size() > 65536)
         throw std::runtime_error("HBS: invalid resolution or too many chromosomes");
@@ -42,12 +41,12 @@ HbsWriter::HbsWriter(const std::string& input, const std::string& output,
     std::string pattern = output + ".tmp-XXXXXX";
     std::vector<char> name(pattern.begin(), pattern.end());
     name.push_back(0);
-    int fd = mkstemp(name.data());
+    int fd = strawCreateTemporaryFile(name.data());
     if (fd < 0) throw std::runtime_error("HBS: cannot create output beside " + output);
     temporary_ = name.data();
     file_ = gzdopen(fd, "wb");
     if (!file_) {
-        close(fd);
+        strawCloseFileDescriptor(fd);
         std::remove(temporary_.c_str());
         throw std::runtime_error("HBS: cannot open gzip output");
     }
@@ -107,7 +106,9 @@ void HbsWriter::finish() {
     int status = gzclose(file_);
     file_ = nullptr;
     if (status != Z_OK) throw std::runtime_error("HBS: failed closing gzip output");
-    if (std::rename(temporary_.c_str(), output_.c_str()) != 0)
+    std::error_code error;
+    std::filesystem::rename(temporary_, output_, error);
+    if (error)
         throw std::runtime_error("HBS: failed publishing " + output_);
     temporary_.clear();
 }
