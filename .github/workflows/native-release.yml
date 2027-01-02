@@ -89,6 +89,10 @@ jobs:
             archive="$artifact/$name.tar.gz"
             mkdir -p "$artifact/stage"
             tar -xzf "$archive" -C "$artifact/stage"
+            case "$name" in
+              libstraw-win-x64) test -f "$artifact/stage/bin/straw.exe" ;;
+              *) test -x "$artifact/stage/bin/straw" ;;
+            esac
             cp "$archive" release/
           done
           bash .github/scripts/stage_native_bindings.sh native-assets

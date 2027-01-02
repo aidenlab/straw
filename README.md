@@ -28,9 +28,10 @@ release work.
 
 Tags matching `v*` run `.github/workflows/native-release.yml`. It tests and
 publishes `libstraw` prefixes for Linux x64, macOS x64/arm64, and Windows x64,
-then creates native-enabled Julia, .NET, Ruby, Perl, and MATLAB package
-archives. A manual workflow run builds the same downloadable CI artifacts
-without creating a GitHub release.
+each with the C++ CLI at `bin/straw` (`bin/straw.exe` on Windows). It also
+creates native-enabled Julia, .NET, Ruby, Perl, and MATLAB package archives.
+A manual workflow run builds the same downloadable CI artifacts without
+creating a GitHub release.
 
 A Jupyter notebook example of using straw can be found here: https://aidenlab.gitbook.io/juicebox/accessing-raw-data
 

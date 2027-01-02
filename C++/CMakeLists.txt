@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.13)  # CMake version check
 project(straw VERSION 1.5.0 LANGUAGES C CXX)
+include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 14)            # Enable c++14 standard
 if(WIN32)
   add_compile_definitions(NOMINMAX)
@@ -33,6 +34,7 @@ add_executable(straw_cli main.cpp subsample.cpp compare.cpp norm_dump.cpp)
 target_compile_features(straw_cli PRIVATE cxx_std_17)
 set_target_properties(straw_cli PROPERTIES OUTPUT_NAME straw)
 target_link_libraries(straw_cli PRIVATE straw_core)
+install(TARGETS straw_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # Small no-output query driver used by benchmarks/loop_latency.  Keeping the
 # timer inside the process excludes process startup and TSV orchestration while
